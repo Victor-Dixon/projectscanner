@@ -14,6 +14,24 @@ from scripts.export_rag_corpus import (
 )
 
 
+
+def commit_fixture(repo):
+    import subprocess
+
+    for args in [
+        ["init", "-q"],
+        ["add", "."],
+        ["commit", "-qm", "Canonical fixture"],
+    ]:
+        subprocess.run(
+            ["git", "-C", str(repo),
+             "-c", "user.name=RAG Test",
+             "-c", "user.email=test@example.invalid",
+             *args],
+            check=True, capture_output=True,
+        )
+
+
 def test_classify_domain_routes_dreamos_and_trading() -> None:
     assert classify_domain("DreamOS", "runtime/planner.py") == "dreamos_core"
     assert classify_domain("tradingrobotplug", "docs/tsla_strategy.md") == "trading"
@@ -38,6 +56,7 @@ def test_export_repo_writes_provenance_rich_jsonl(tmp_path: Path) -> None:
     (repo / "README.md").write_text(source, encoding="utf-8")
     output = tmp_path / "corpus.jsonl"
 
+    commit_fixture(repo)
     count = export_repo(repo, output, authority="canonical_source", max_bytes=1024)
 
     assert count == 1
@@ -65,6 +84,7 @@ def test_export_repo_resolves_provenance_once_per_repo(tmp_path: Path) -> None:
     (repo / "two.md").write_text("two", encoding="utf-8")
     output = tmp_path / "corpus.jsonl"
 
+    commit_fixture(repo)
     with patch("scripts.export_rag_corpus.repo_provenance", wraps=repo_provenance) as mocked:
         count = export_repo(repo, output, authority="canonical_source", max_bytes=1024)
 
@@ -96,6 +116,7 @@ def test_export_repo_hashes_decoded_replacement_text_for_non_utf8_source(tmp_pat
     (repo / "legacy.txt").write_bytes(raw)
     output = tmp_path / "corpus.jsonl"
 
+    commit_fixture(repo)
     export_repo(repo, output, authority="canonical_source", max_bytes=1024)
     record = json.loads(output.read_text(encoding="utf-8").strip())
 
