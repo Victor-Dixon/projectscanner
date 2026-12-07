@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import subprocess
 
 import pytest
@@ -94,3 +95,57 @@ def test_missing_head_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="committed HEAD"):
         records(root, tmp_path)
+
+
+def test_replacement_blob_ignored(repo, tmp_path):
+    original = git(repo, "rev-parse", "HEAD:README.md")
+    replacement = tmp_path / "replacement.md"
+    replacement.write_text("substituted content")
+    oid = git(repo, "hash-object", "-w", str(replacement))
+    git(repo, "replace", original, oid)
+
+    row = records(repo, tmp_path)["README.md"]
+    assert row["content"] == "committed knowledge"
+    assert row["source_sha256"] == hashlib.sha256(
+        b"committed knowledge"
+    ).hexdigest()
+
+
+def test_replacement_commit_ignored(repo, tmp_path):
+    original = git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("substituted commit")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-qm", "Replacement fixture")
+    replacement = git(repo, "rev-parse", "HEAD")
+    git(repo, "reset", "--hard", original)
+    git(repo, "replace", original, replacement)
+
+    row = records(repo, tmp_path)["README.md"]
+    assert row["content"] == "committed knowledge"
+    assert row["provenance"]["head"] == original
+
+
+def test_non_utf8_excluded_filename(repo, tmp_path):
+    if os.name != "posix":
+        pytest.skip("POSIX byte filename fixture")
+
+    path = repo / os.fsdecode(b"invalid-\xff.png")
+    path.write_bytes(b"excluded binary")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Filename fixture")
+
+    assert set(records(repo, tmp_path)) == {"README.md"}
+
+
+def test_rejected_root_preserves_existing_corpus(repo, tmp_path):
+    child = repo / "child"
+    child.mkdir()
+    output = tmp_path / "corpus.jsonl"
+    output.write_bytes(b"previous corpus\n")
+
+    with pytest.raises(ValueError, match="canonical repository root"):
+        export_repo(child, output, "canonical_source", 1024)
+
+    assert output.read_bytes() == b"previous corpus\n"
+    assert set(tmp_path.iterdir()) == {repo, output}
+
