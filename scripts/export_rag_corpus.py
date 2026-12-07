@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 SCHEMA_VERSION = "dreamos.rag.document.v1"
@@ -92,10 +94,13 @@ def build_record(
     authority: str,
     max_bytes: int,
     provenance: dict[str, str] | None = None,
+    raw: bytes | None = None,
 ) -> dict:
     relative = path.relative_to(repo).as_posix()
-    raw = path.read_bytes()
-    text, truncated = read_text(path, max_bytes=max_bytes)
+    if raw is None:
+        raw = path.read_bytes()
+    truncated = len(raw) > max_bytes
+    text = raw[:max_bytes].decode("utf-8", errors="replace")
     source_digest = sha256_bytes(raw)
     content_digest = sha256_bytes(text.encode("utf-8"))
     if provenance is None:
@@ -118,21 +123,86 @@ def build_record(
     }
 
 
+def committed_sources(repo: Path, head: str):
+    root = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=repo, text=True,
+    ).strip()
+
+    if Path(root).resolve() != repo.resolve():
+        raise ValueError("canonical repository root required")
+
+    entries = subprocess.check_output(
+        ["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", head],
+        cwd=repo,
+    )
+
+    for entry in entries.split(b"\0"):
+        if not entry:
+            continue
+
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, oid = metadata.decode().split()
+
+        if kind != "blob" or mode not in {"100644", "100755"}:
+            continue
+
+        relative = Path(os.fsdecode(name))
+
+        if any(part in EXCLUDED_PARTS for part in relative.parts):
+            continue
+
+        if relative.suffix.lower() not in SUPPORTED_SUFFIXES:
+            continue
+
+        raw = subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", oid],
+            cwd=repo,
+        )
+
+        yield repo / relative, raw
+
+
+def write_records(handle, files, repo, authority, max_bytes, provenance) -> int:
+    count = 0
+    for path, raw in files:
+        record = build_record(
+            repo, path, authority, max_bytes,
+            provenance=provenance, raw=raw,
+        )
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        count += 1
+    return count
+
+
 def export_repo(repo: Path, output: Path, authority: str, max_bytes: int) -> int:
-    files = discover_files(repo)
     provenance = repo_provenance(repo)
+
+    if authority != "canonical_source":
+        files = ((path, None) for path in discover_files(repo))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", encoding="utf-8") as handle:
+            return write_records(handle, files, repo, authority, max_bytes, provenance)
+
+    head = provenance["head"]
+    if head == "NO_HEAD":
+        raise ValueError("canonical source requires committed HEAD")
+
+    files = committed_sources(repo, head)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8") as handle:
-        for path in files:
-            record = build_record(
-                repo,
-                path,
-                authority=authority,
-                max_bytes=max_bytes,
-                provenance=provenance,
-            )
-            handle.write(json.dumps(record, sort_keys=True) + "\n")
-    return len(files)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=output.parent,
+            prefix=".rag-export-", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            count = write_records(handle, files, repo, authority, max_bytes, provenance)
+        os.replace(temporary, output)
+        return count
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def main() -> int:
