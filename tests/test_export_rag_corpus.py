@@ -14,7 +14,6 @@ from scripts.export_rag_corpus import (
 )
 
 
-
 def commit_fixture(repo):
     import subprocess
 
