@@ -85,11 +85,18 @@ def validate_analysis_payload(data: Any) -> None:
         raise SnapshotValidationError("analysis missing required field: files")
     if not isinstance(data["files"], list):
         raise SnapshotValidationError("analysis.files must be an array")
+    seen_paths: set[str] = set()
     for index, entry in enumerate(data["files"]):
         if not isinstance(entry, dict):
             raise SnapshotValidationError(f"analysis.files[{index}] must be an object")
         if "path" not in entry:
             raise SnapshotValidationError(f"analysis.files[{index}] missing required field: path")
+        path = entry["path"]
+        if not isinstance(path, str) or not path.strip():
+            raise SnapshotValidationError(f"analysis.files[{index}].path must be a non-empty string")
+        if path in seen_paths:
+            raise SnapshotValidationError(f"analysis.files[{index}].path must be unique")
+        seen_paths.add(path)
     if "total_files" in data:
         total_files = data["total_files"]
         if not isinstance(total_files, int) or isinstance(total_files, bool):
@@ -99,5 +106,11 @@ def validate_analysis_payload(data: Any) -> None:
                 "analysis.total_files must equal the number of analysis.files entries"
             )
     issues = data.get("issues", [])
-    if issues is not None and not isinstance(issues, list):
+    if not isinstance(issues, list):
         raise SnapshotValidationError("analysis.issues must be an array when present")
+    for index, issue in enumerate(issues):
+        if not isinstance(issue, dict):
+            raise SnapshotValidationError(f"analysis.issues[{index}] must be an object")
+        rule = issue.get("rule")
+        if not isinstance(rule, str) or not rule.strip():
+            raise SnapshotValidationError(f"analysis.issues[{index}].rule must be a non-empty string")
