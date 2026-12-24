@@ -4,8 +4,10 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from projectscanner.ingest import ingest_snapshot
+
 from core.projectscanner.snapshot_contract import build_snapshot_analysis
+from projectscanner.ingest import ingest_snapshot
+
 
 class Integration(unittest.TestCase):
     def setUp(self):
