@@ -53,9 +53,11 @@ class HistoryConnectionTests(unittest.TestCase):
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
         # No snapshots table: actual SQLite query failure, not a mocked exception.
-        with patch.object(history, "init_db", return_value=conn):
-            with self.assertRaises(sqlite3.OperationalError):
-                history.fetch_recent_snapshots(self.db)
+        with (
+            patch.object(history, "init_db", return_value=conn),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            history.fetch_recent_snapshots(self.db)
         with self.assertRaises(sqlite3.ProgrammingError):
             conn.execute("SELECT 1")
 
