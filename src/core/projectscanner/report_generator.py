@@ -1,32 +1,37 @@
 """
 MODULE: report_generator
-ARCHITECTURE PATTERN: 
-LEARNING OBJECTIVES: 
-AGENTIC INSTRUCTIONS: 
+ARCHITECTURE PATTERN: Report persistence and formatting
+LEARNING OBJECTIVES: Preserve report schemas and reuse JSON loading
+AGENTIC INSTRUCTIONS: Keep output names and existing report merge behavior stable
 """
 
 import datetime as dt
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List
 
 logger = logging.getLogger(__name__)
+
+
+# Concept: Reports and contexts both reuse cached JSON values.
+# Trade-off: Preserve the existing empty fallback for unreadable or invalid cache files.
+# Execution: Read JSON once through the shared loader, retaining its original value type.
+def _load_json_or_empty(path: Path) -> dict:
+    if path.exists():
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError, RecursionError):
+            return {}
+    return {}
 
 
 class ReportGenerator:
     """SSOT report and context export helpers."""
 
-    # Concept: TODO - Explain the core idea behind __init__
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
-
-
-    def __init__(self, project_root: Path, analysis: Dict[str, Dict], output_dir: Path | None = None):
-    # Concept: TODO
-    # Trade-off: TODO
-    # Execution: TODO
+    def __init__(self, project_root: Path, analysis: dict[str, dict], output_dir: Path | None = None):
         self.project_root = Path(project_root).resolve()
         self.output_dir = Path(output_dir).resolve() if output_dir else self.project_root
         self.analysis = analysis
@@ -34,32 +39,16 @@ class ReportGenerator:
         self.analysis_file = f"project_analysis_{name}.json"
         self.context_file = f"chatgpt_project_context_{name}.json"
 
-    # Concept: TODO - Explain the core idea behind load_existing_report
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
+    # Concept: Recover previously saved analysis.
+    # Trade-off: Keep the public loader as a compatibility boundary.
+    # Execution: Delegate cache loading to the shared helper.
+    def load_existing_report(self, report_path: Path) -> dict:
+        return _load_json_or_empty(report_path)
 
-
-    def load_existing_report(self, report_path: Path) -> Dict:
-    # Concept: TODO
-    # Trade-off: TODO
-    # Execution: TODO
-        if report_path.exists():
-            try:
-                with report_path.open("r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:  # pragma: no cover
-                pass
-        return {}
-
-    # Concept: TODO - Explain the core idea behind save_report
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
-
-
-    def save_report(self) -> Dict[str, Dict]:
-    # Concept: TODO
-    # Trade-off: TODO
-    # Execution: TODO
+    # Concept: Combine prior and current analyses.
+    # Trade-off: Current values take precedence; write errors are logged.
+    # Execution: Merge mappings and persist the project-specific report.
+    def save_report(self) -> dict[str, dict]:
         report_path = self.output_dir / self.analysis_file
         existing_report = self.load_existing_report(report_path)
         merged = {**existing_report, **self.analysis}
@@ -67,19 +56,14 @@ class ReportGenerator:
             with report_path.open("w", encoding="utf-8") as f:
                 json.dump(merged, f, indent=4)
             logger.info("✅ Merged analysis saved to: %s", report_path)
-        except Exception as exc:  # pragma: no cover
+        except (OSError, TypeError, ValueError, OverflowError, RecursionError) as exc:
             logger.error("❌ Error writing analysis report: %s", exc)
         return merged
 
-    # Concept: TODO - Explain the core idea behind generate_init_files
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
-
-
+    # Concept: Maintain Python package markers for analyzed source.
+    # Trade-off: Preserve existing file contents even when overwrite is enabled.
+    # Execution: Touch the parent package marker for each eligible Python file.
     def generate_init_files(self, overwrite: bool = True):
-    # Concept: TODO - Purpose of generate_init_files
-    # Trade-off: TODO - Design decisions
-    # Execution: TODO - Implementation approach
         for file, result in self.analysis.items():
             if result.get("language") != ".py":
                 continue
@@ -91,18 +75,13 @@ class ReportGenerator:
                 continue
             try:
                 init_file.touch(exist_ok=True)
-            except Exception as exc:  # pragma: no cover
+            except OSError as exc:
                 logger.error("❌ Could not create %s: %s", init_file, exc)
 
-    # Concept: TODO - Explain the core idea behind export_bare_repo_metadata
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
-
-
+    # Concept: Report metadata for repositories without a working tree.
+    # Trade-off: Fall back to empty values when Git commands fail.
+    # Execution: Collect commit count, last commit and branches through the caller-provided Git runner.
     def export_bare_repo_metadata(self, run_git: Callable[..., tuple[int, str]]) -> None:
-    # Concept: TODO - Purpose of export_bare_repo_metadata
-    # Trade-off: TODO - Design decisions
-    # Execution: TODO - Implementation approach
         code1, commit_count = run_git(self.project_root, "rev-list", "--count", "--all")
         code2, last_commit = run_git(self.project_root, "log", "-1", "--format=%ci")
         code3, branches = run_git(self.project_root, "for-each-ref", "refs/heads", "--format=%(refname:short)")
@@ -118,35 +97,18 @@ class ReportGenerator:
         out = self.output_dir / "bare_repo_metadata.json"
         out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    # Concept: TODO - Explain the core idea behind load_existing_chatgpt_context
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
+    # Concept: Recover previously saved context.
+    # Trade-off: Keep the public loader as a compatibility boundary.
+    # Execution: Delegate cache loading to the shared helper.
+    def load_existing_chatgpt_context(self, context_path: Path) -> dict:
+        return _load_json_or_empty(context_path)
 
-
-    def load_existing_chatgpt_context(self, context_path: Path) -> Dict:
-    # Concept: TODO
-    # Trade-off: TODO
-    # Execution: TODO
-        if context_path.exists():
-            try:
-                with context_path.open("r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:  # pragma: no cover
-                pass
-        return {}
-
-    # Concept: TODO - Explain the core idea behind export_chatgpt_context
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
-
-
-    # TODO: Split this function (currently 39 lines > 30 limit)
+    # Concept: Export context as merged JSON or an optional template.
+    # Trade-off: Keep JSON chunking separate from template rendering.
+    # Execution: Write the selected format using the existing context schema.
     def export_chatgpt_context(
-    # Concept: TODO - Purpose of export_chatgpt_context
-    # Trade-off: TODO - Design decisions
-    # Execution: TODO - Implementation approach
         self,
-        template_path: str = None,
+        template_path: str | None = None,
         output_path: str | None = None,
         split_by: str = "directory",
         max_files_per_chunk: int = 100,
@@ -164,8 +126,20 @@ class ReportGenerator:
             self._export_context_chunks(split_by=split_by, max_files_per_chunk=max_files_per_chunk)
             return
 
+        self._render_template_context(template_path, context_path, output_path)
+
+    # Concept: Keep optional template rendering out of the JSON export path.
+    # Trade-off: Preserve the optional Jinja2 dependency and existing error logging.
+    # Execution: Render the same context mapping to the already resolved output path.
+    def _render_template_context(
+        self, template_path: str, context_path: Path, output_path: str | None
+    ) -> None:
         try:
-            from jinja2 import Template
+            from jinja2 import Template, TemplateError
+        except ImportError:
+            logger.error("⚠️ Jinja2 not installed. Run `pip install jinja2` and re-try.")
+            return
+        try:
             template_content = Path(template_path).read_text(encoding="utf-8")
             t = Template(template_content)
             context_dict = {
@@ -176,20 +150,13 @@ class ReportGenerator:
             rendered = t.render(context=context_dict)
             context_path.write_text(rendered, encoding="utf-8")
             logger.info("✅ Rendered ChatGPT context to: %s", output_path)
-        except ImportError:
-            logger.error("⚠️ Jinja2 not installed. Run `pip install jinja2` and re-try.")
-        except Exception as exc:  # pragma: no cover
+        except (OSError, ValueError, TypeError, TemplateError, RecursionError) as exc:
             logger.error("❌ Error rendering Jinja template: %s", exc)
 
-    # Concept: TODO - Explain the core idea behind _export_context_chunks
-    # Trade-off: TODO - Document any trade-offs or design decisions
-    # Execution: TODO - Describe how this function works at a high level
-
-
+    # Concept: Group analysis into bounded report files and an index.
+    # Trade-off: Retain existing grouping and insertion order.
+    # Execution: Write each chunk and its file count to the runtime report directory.
     def _export_context_chunks(self, split_by: str = "directory", max_files_per_chunk: int = 100) -> None:
-    # Concept: TODO - Purpose of _export_context_chunks
-    # Trade-off: TODO - Design decisions
-    # Execution: TODO - Implementation approach
         reports_dir = self.output_dir / "runtime" / "reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
         items = list(self.analysis.items())
@@ -198,13 +165,13 @@ class ReportGenerator:
             chunks = [(f"project_context_chunk_{i // max_files_per_chunk + 1}.json", dict(items[i:i + max_files_per_chunk]))
                       for i in range(0, len(items), max_files_per_chunk)]
         else:
-            grouped: Dict[str, Dict] = {}
+            grouped: dict[str, dict] = {}
             for path, data in self.analysis.items():
                 key = Path(path).suffix.lower().lstrip(".") if split_by == "language" else (Path(path).parts[0] if len(Path(path).parts) > 1 else "_root_")
                 grouped.setdefault(key, {})[path] = data
             chunks = [(f"project_context_{k}.json", v) for k, v in grouped.items()]
 
-        index: List[Dict] = []
+        index: list[dict] = []
         for filename, payload in chunks:
             (reports_dir / filename).write_text(json.dumps(payload, indent=2), encoding="utf-8")
             index.append({"path": filename, "file_count": len(payload)})
