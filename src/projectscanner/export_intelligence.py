@@ -51,8 +51,14 @@ def _github_full_name(origin: str) -> str | None:
 
 def scan_repo(repo: Path) -> dict:
     marker_data = markers(repo)
-    files = [p for p in repo.rglob("*") if ".git" not in p.parts and p.is_file()]
-    dirs = [p for p in repo.rglob("*") if ".git" not in p.parts and p.is_dir()]
+    file_count = dir_count = 0
+    for path in repo.rglob("*"):
+        if ".git" in path.parts:
+            continue
+        if path.is_file():
+            file_count += 1
+        if path.is_dir():
+            dir_count += 1
     status = run(["git", "status", "--short"], repo).splitlines()
     origin = run(["git", "remote", "get-url", "origin"], repo)
     branch = run(["git", "branch", "--show-current"], repo) or "NO_BRANCH"
@@ -68,8 +74,8 @@ def scan_repo(repo: Path) -> dict:
         "git_status_short": status,
         "origin": origin,
         "repository_full_name": _github_full_name(origin),
-        "file_count": len(files),
-        "dir_count": len(dirs),
+        "file_count": file_count,
+        "dir_count": dir_count,
         "top_level": sorted([p.name for p in repo.iterdir() if p.name != ".git"]),
         "docs_markers": marker_data,
         "docs_score": docs_score(marker_data),
@@ -104,6 +110,10 @@ def _portfolio_record(analysis: dict, planning: dict) -> dict:
         "docs_score": analysis["docs_score"],
         "source": _source_url(analysis, planning),
     }
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def write_bundle(repo: Path, out_root: Path) -> dict:
@@ -160,19 +170,13 @@ def write_bundle(repo: Path, out_root: Path) -> dict:
         "risk": "medium" if analysis["dirty"] or planning["findings"] else "low",
     }
 
-    (out / "repo_analysis.json").write_text(
-        json.dumps(analysis, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    (out / "planning_contract.json").write_text(
-        json.dumps(planning, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    (out / "chatgpt_context.json").write_text(
-        json.dumps(context, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    (out / "cleanup_recommendations.json").write_text(
-        json.dumps(recommendations, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    for name, payload in (
+        ("repo_analysis.json", analysis),
+        ("planning_contract.json", planning),
+        ("chatgpt_context.json", context),
+        ("cleanup_recommendations.json", recommendations),
+    ):
+        _write_json(out / name, payload)
     (out / "docs_gap_report.md").write_text(
         f"# {analysis['name']} Docs Gap Report\n\n"
         f"- Docs score: {analysis['docs_score']}\n"
@@ -225,9 +229,7 @@ def export_portfolio(
     index = _build_index(records, generated_at)
     out_root.mkdir(parents=True, exist_ok=True)
     index_path = out_root / "portfolio_index.json"
-    index_path.write_text(
-        json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    _write_json(index_path, index)
     return {
         "repos": len(records),
         "active_repos": index["active_repo_count"],
