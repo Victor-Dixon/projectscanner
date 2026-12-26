@@ -9,8 +9,8 @@ import datetime as dt
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List
 
 logger = logging.getLogger(__name__)
 
@@ -18,20 +18,20 @@ logger = logging.getLogger(__name__)
 # Concept: Reports and contexts both reuse cached JSON values.
 # Trade-off: Preserve the existing empty fallback for unreadable or invalid cache files.
 # Execution: Read JSON once through the shared loader, retaining its original value type.
-def _load_json_or_empty(path: Path) -> Dict:
+def _load_json_or_empty(path: Path) -> dict:
     if path.exists():
         try:
             with path.open("r", encoding="utf-8") as f:
                 return json.load(f)
-        except Exception:  # pragma: no cover
-            pass
+        except (OSError, ValueError, RecursionError):
+            return {}
     return {}
 
 
 class ReportGenerator:
     """SSOT report and context export helpers."""
 
-    def __init__(self, project_root: Path, analysis: Dict[str, Dict], output_dir: Path | None = None):
+    def __init__(self, project_root: Path, analysis: dict[str, dict], output_dir: Path | None = None):
         self.project_root = Path(project_root).resolve()
         self.output_dir = Path(output_dir).resolve() if output_dir else self.project_root
         self.analysis = analysis
@@ -42,13 +42,13 @@ class ReportGenerator:
     # Concept: Recover previously saved analysis.
     # Trade-off: Keep the public loader as a compatibility boundary.
     # Execution: Delegate cache loading to the shared helper.
-    def load_existing_report(self, report_path: Path) -> Dict:
+    def load_existing_report(self, report_path: Path) -> dict:
         return _load_json_or_empty(report_path)
 
     # Concept: Combine prior and current analyses.
     # Trade-off: Current values take precedence; write errors are logged.
     # Execution: Merge mappings and persist the project-specific report.
-    def save_report(self) -> Dict[str, Dict]:
+    def save_report(self) -> dict[str, dict]:
         report_path = self.output_dir / self.analysis_file
         existing_report = self.load_existing_report(report_path)
         merged = {**existing_report, **self.analysis}
@@ -56,7 +56,7 @@ class ReportGenerator:
             with report_path.open("w", encoding="utf-8") as f:
                 json.dump(merged, f, indent=4)
             logger.info("✅ Merged analysis saved to: %s", report_path)
-        except Exception as exc:  # pragma: no cover
+        except (OSError, TypeError, ValueError, OverflowError, RecursionError) as exc:
             logger.error("❌ Error writing analysis report: %s", exc)
         return merged
 
@@ -75,7 +75,7 @@ class ReportGenerator:
                 continue
             try:
                 init_file.touch(exist_ok=True)
-            except Exception as exc:  # pragma: no cover
+            except OSError as exc:
                 logger.error("❌ Could not create %s: %s", init_file, exc)
 
     # Concept: Report metadata for repositories without a working tree.
@@ -100,7 +100,7 @@ class ReportGenerator:
     # Concept: Recover previously saved context.
     # Trade-off: Keep the public loader as a compatibility boundary.
     # Execution: Delegate cache loading to the shared helper.
-    def load_existing_chatgpt_context(self, context_path: Path) -> Dict:
+    def load_existing_chatgpt_context(self, context_path: Path) -> dict:
         return _load_json_or_empty(context_path)
 
     # Concept: Export context as merged JSON or an optional template.
@@ -108,7 +108,7 @@ class ReportGenerator:
     # Execution: Write the selected format using the existing context schema.
     def export_chatgpt_context(
         self,
-        template_path: str = None,
+        template_path: str | None = None,
         output_path: str | None = None,
         split_by: str = "directory",
         max_files_per_chunk: int = 100,
@@ -135,7 +135,11 @@ class ReportGenerator:
         self, template_path: str, context_path: Path, output_path: str | None
     ) -> None:
         try:
-            from jinja2 import Template
+            from jinja2 import Template, TemplateError
+        except ImportError:
+            logger.error("⚠️ Jinja2 not installed. Run `pip install jinja2` and re-try.")
+            return
+        try:
             template_content = Path(template_path).read_text(encoding="utf-8")
             t = Template(template_content)
             context_dict = {
@@ -146,9 +150,7 @@ class ReportGenerator:
             rendered = t.render(context=context_dict)
             context_path.write_text(rendered, encoding="utf-8")
             logger.info("✅ Rendered ChatGPT context to: %s", output_path)
-        except ImportError:
-            logger.error("⚠️ Jinja2 not installed. Run `pip install jinja2` and re-try.")
-        except Exception as exc:  # pragma: no cover
+        except (OSError, ValueError, TypeError, TemplateError, RecursionError) as exc:
             logger.error("❌ Error rendering Jinja template: %s", exc)
 
     # Concept: Group analysis into bounded report files and an index.
@@ -163,13 +165,13 @@ class ReportGenerator:
             chunks = [(f"project_context_chunk_{i // max_files_per_chunk + 1}.json", dict(items[i:i + max_files_per_chunk]))
                       for i in range(0, len(items), max_files_per_chunk)]
         else:
-            grouped: Dict[str, Dict] = {}
+            grouped: dict[str, dict] = {}
             for path, data in self.analysis.items():
                 key = Path(path).suffix.lower().lstrip(".") if split_by == "language" else (Path(path).parts[0] if len(Path(path).parts) > 1 else "_root_")
                 grouped.setdefault(key, {})[path] = data
             chunks = [(f"project_context_{k}.json", v) for k, v in grouped.items()]
 
-        index: List[Dict] = []
+        index: list[dict] = []
         for filename, payload in chunks:
             (reports_dir / filename).write_text(json.dumps(payload, indent=2), encoding="utf-8")
             index.append({"path": filename, "file_count": len(payload)})
