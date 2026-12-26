@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 
 from projectscanner.ingest import DEFAULT_DB_PATH, init_db
@@ -12,19 +13,18 @@ def fetch_recent_snapshots(db_path: Path | None = None, limit: int = 10) -> list
     if not db.exists():
         return []
 
-    conn = init_db(db)
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT repo, commit_sha, branch, scanned_at, total_files, scan_mode, duration_seconds
-        FROM snapshots
-        ORDER BY id DESC
-        LIMIT ?
-        """,
-        (limit,),
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    with closing(init_db(db)) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT repo, commit_sha, branch, scanned_at, total_files, scan_mode, duration_seconds
+            FROM snapshots
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        rows = cursor.fetchall()
 
     return [
         {
