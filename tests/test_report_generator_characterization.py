@@ -135,9 +135,11 @@ class ReportGeneratorCharacterization(unittest.TestCase):
 
         template = self.output / "bad-template.txt"
         template.write_text("bad")
-        with patch.dict(sys.modules, {"jinja2": types.SimpleNamespace(Template=Template, TemplateError=TemplateError)}):
-            with self.assertLogs(mod.logger, level="ERROR"):
-                self.report.export_chatgpt_context(str(template), "render.txt")
+        with (
+            patch.dict(sys.modules, {"jinja2": types.SimpleNamespace(Template=Template, TemplateError=TemplateError)}),
+            self.assertLogs(mod.logger, level="ERROR"),
+        ):
+            self.report.export_chatgpt_context(str(template), "render.txt")
         self.assertFalse((self.output / "render.txt").exists())
 
     def test_template_explicit_output(self):
