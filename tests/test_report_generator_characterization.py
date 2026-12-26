@@ -2,11 +2,11 @@
 import importlib.util
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 default_module = Path(__file__).resolve().parents[1] / "src/core/projectscanner/report_generator.py"
@@ -119,6 +119,27 @@ class ReportGeneratorCharacterization(unittest.TestCase):
         payload = json.loads((self.output / "bare_repo_metadata.json").read_text())
         self.assertEqual((payload["commit_count"], payload["last_commit"], payload["branches"]), (0,"",[]))
 
+    def test_invalid_encoding_falls_back(self):
+        path = self.output / "bad-encoding.json"
+        path.write_bytes(bytes([255]))
+        self.assertEqual(self.report.load_existing_report(path), {})
+        self.assertEqual(self.report.load_existing_chatgpt_context(path), {})
+
+    def test_template_render_error_is_logged(self):
+        class TemplateError(RuntimeError):
+            pass
+
+        class Template:
+            def __init__(self, source):
+                raise TemplateError("bad template")
+
+        template = self.output / "bad-template.txt"
+        template.write_text("bad")
+        with patch.dict(sys.modules, {"jinja2": types.SimpleNamespace(Template=Template, TemplateError=TemplateError)}):
+            with self.assertLogs(mod.logger, level="ERROR"):
+                self.report.export_chatgpt_context(str(template), "render.txt")
+        self.assertFalse((self.output / "render.txt").exists())
+
     def test_template_explicit_output(self):
         template = self.output / "template.txt"
         template.write_text("original")
@@ -127,7 +148,7 @@ class ReportGeneratorCharacterization(unittest.TestCase):
                 self.source = source
             def render(self, *, context):
                 return f"{self.source}:{context['num_files_analyzed']}"
-        with patch.dict(sys.modules, {"jinja2": types.SimpleNamespace(Template=Template)}):
+        with patch.dict(sys.modules, {"jinja2": types.SimpleNamespace(Template=Template, TemplateError=ValueError)}):
             self.report.export_chatgpt_context(str(template), "render.txt")
         self.assertEqual((self.output / "render.txt").read_text(), "original:3")
         self.assertFalse((self.output / "runtime/reports").exists())
