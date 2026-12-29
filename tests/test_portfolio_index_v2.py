@@ -147,3 +147,38 @@ def test_task_inventory_fails_closed_on_projection_drift(tmp_path):
     assert inventory["projection"]["assignable"] == []
     assert "PRIORITY_DRIFT:TASK-001" in inventory["projection"]["errors"]
     assert "UNKNOWN_NEXT_UP_TASK:TASK-404" in inventory["projection"]["errors"]
+
+
+def test_dreamvault_observers_do_not_consume_capacity(tmp_path):
+    rows = [f"DV-HOLD-{i} | P0 | BLOCKED | Hold" for i in range(7)]
+    rows += ["DV-LATER-001 | P1 | DEFERRED | Later",
+             "DV-READY-001 | P1 | READY | Start",
+             "DV-ACTIVE-001 | P1 | ACTIVE | Continue"]
+    _write(tmp_path, "MASTER_TASK_LIST.md", "\n".join(rows))
+    _write(tmp_path, "NEXT_UP.md", "\n".join(rows + [
+        "LOCAL-LEADS-READINESS-001 | P1 | COMPLETE | Historical note"]))
+    planning = {"repo_path": str(tmp_path), "authority": {
+        "master_task_list": "MASTER_TASK_LIST.md", "next_up": "NEXT_UP.md"}}
+    projection = build_task_inventory(planning, repo_name="DreamVault")["projection"]
+    assert projection["valid"]
+    assert projection["capacity_count"] == 2
+    assert [row["task_id"] for row in projection["dispatch_candidates"]] == ["DV-READY-001"]
+    assert [row["task_id"] for row in projection["continuation_candidates"]] == ["DV-ACTIVE-001"]
+    assert projection["execution_granted"] is False
+    assert not build_task_inventory(planning)["projection"]["valid"]
+
+
+def test_dreamvault_capacity_and_drift_fail_closed(tmp_path):
+    rows = [f"DV-READY-{i} | P0 | READY | Start" for i in range(6)]
+    _write(tmp_path, "MASTER_TASK_LIST.md", "\n".join(rows))
+    _write(tmp_path, "NEXT_UP.md", "\n".join(rows))
+    planning = {"repo_path": str(tmp_path), "authority": {
+        "master_task_list": "MASTER_TASK_LIST.md", "next_up": "NEXT_UP.md"}}
+    projection = build_task_inventory(planning, repo_name="DreamVault")["projection"]
+    assert "NEXT_UP_MORE_THAN_FIVE" in projection["errors"]
+    assert not projection["dispatch_candidates"]
+    _write(tmp_path, "NEXT_UP.md", "DV-READY-0 | P1 | ACTIVE | Drift")
+    projection = build_task_inventory(planning, repo_name="DreamVault")["projection"]
+    assert "PRIORITY_DRIFT:DV-READY-0" in projection["errors"]
+    assert "STATUS_DRIFT:DV-READY-0" in projection["errors"]
+    assert not projection["assignable"]
