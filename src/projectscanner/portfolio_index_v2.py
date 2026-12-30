@@ -68,6 +68,24 @@ def _task_rows(text: str) -> list[dict[str, Any]]:
     return rows
 
 
+# DreamVault's canonical next_lane_authority uses DV identity and capacity fuel.
+_DV_TASK_RE = re.compile(
+    r"(?P<task_id>DV-[A-Z0-9-]+)\s*\|\s*(?P<priority>P[0-3])\s*\|\s*"
+    r"(?P<status>READY|ACTIVE|BLOCKED|COMPLETE|BACKLOG|DEFERRED)(?=\s*(?:\||`))"
+)
+
+
+def _dreamvault_rows(text: str) -> list[dict[str, Any]]:
+    rows = []
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        for match in _DV_TASK_RE.finditer(line):
+            row = match.groupdict()
+            row["title"] = line[match.end():].lstrip("|` ").strip()
+            row["line"] = line_number
+            rows.append(row)
+    return rows
+
+
 def _duplicates(rows: list[dict[str, Any]]) -> list[str]:
     counts = Counter(str(row["task_id"]) for row in rows)
     return sorted(task_id for task_id, count in counts.items() if count > 1)
@@ -85,7 +103,7 @@ def _load_authority_text(planning: dict[str, Any], logical_name: str) -> tuple[s
     return relative, path.read_text(encoding="utf-8")
 
 
-def build_task_inventory(planning: dict[str, Any]) -> dict[str, Any]:
+def build_task_inventory(planning: dict[str, Any], *, repo_name: str = "") -> dict[str, Any]:
     """Normalize master/list/log planning rows for one repository.
 
     The normalized inventory is intentionally planner-neutral. It proves which
@@ -98,9 +116,11 @@ def build_task_inventory(planning: dict[str, Any]) -> dict[str, Any]:
     log_path, log_text = _load_authority_text(planning, "master_task_log")
     next_path, next_text = _load_authority_text(planning, "next_up")
 
-    master_rows = _task_rows(master_text)
-    next_rows = _task_rows(next_text)
-    log_rows = _task_rows(log_text)
+    is_dreamvault = repo_name == "DreamVault"
+    parse_rows = _dreamvault_rows if is_dreamvault else _task_rows
+    master_rows = parse_rows(master_text)
+    next_rows = parse_rows(next_text)
+    log_rows = parse_rows(log_text)
 
     errors: list[str] = []
     for task_id in _duplicates(master_rows):
@@ -108,7 +128,8 @@ def build_task_inventory(planning: dict[str, Any]) -> dict[str, Any]:
     for task_id in _duplicates(next_rows):
         errors.append(f"DUPLICATE_NEXT_UP:{task_id}")
 
-    if len(next_rows) > 5:
+    capacity_rows = [row for row in next_rows if row["status"] in ASSIGNABLE_STATUSES]
+    if len(capacity_rows if is_dreamvault else next_rows) > 5:
         errors.append("NEXT_UP_MORE_THAN_FIVE")
 
     master_by_id: dict[str, dict[str, Any]] = {}
@@ -165,6 +186,11 @@ def build_task_inventory(planning: dict[str, Any]) -> dict[str, Any]:
         },
         "projection": {
             "valid": projection_valid,
+            "policy": "dreamvault_ready_active_capacity" if is_dreamvault else "fleet_default",
+            "capacity_count": len(capacity_rows),
+            "dispatch_candidates": [row for row in assignable if row["status"] == "READY"],
+            "continuation_candidates": [row for row in assignable if row["status"] == "ACTIVE"],
+            "execution_granted": False,
             "errors": errors,
             "assignable_count": len(assignable),
             "assignable": assignable,
@@ -251,7 +277,7 @@ def compile_portfolio_index_v2(
         planning = _read_json(planning_path) if planning_path.is_file() else {}
 
         enriched = dict(record)
-        enriched["task_inventory"] = build_task_inventory(planning)
+        enriched["task_inventory"] = build_task_inventory(planning, repo_name=repo_name)
         enriched["artifacts"] = _bundle_artifacts(bundle_dir, out_root)
         enriched["analysis_library"] = _analysis_library(repo_name, analysis_library_root)
         repos.append(enriched)
